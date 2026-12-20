@@ -845,20 +845,29 @@ function importStudents() {
 }
 
 async function adminItems() {
-  const { items } = await api('/api/admin/items');
+  const [{ items }, { rows: special }] = await Promise.all([api('/api/admin/items'), api('/api/admin/item-weeks')]);
   const rules = state.settings.exam_rules;
-  const weekly = items.filter(i => i.active).reduce((a, i) =>
+  const fmt = d => d ? d.split('-').reverse().join('/') : '';
+  const range = i => i.from_date || i.to_date ? `<div class="muted">${i.from_date ? 'מ-' + fmt(i.from_date) : ''} ${i.to_date ? 'עד ' + fmt(i.to_date) : ''}</div>` : '';
+  const weekly = items.filter(i => i.active && !i.from_date && !i.to_date).reduce((a, i) =>
     a + (i.kind === 'daily' ? i.points * i.days.split(',').filter(Boolean).length : i.kind === 'weekly' ? i.points : 0), 0);
   const main = shell(`<div class="toolbar"><h1>הגדרת ניקוד</h1><span class="spacer"></span>
     <button class="btn" id="add">+ סעיף</button></div>
     <p class="sub">שינוי נקודות חל גם על שבועות שכבר הוזנו. מקסימום שבועי בלי מבחנים: <strong>${weekly}</strong></p>
     <div class="card"><div class="table-wrap"><table><thead><tr><th>סעיף</th><th>סוג</th><th>מי מזין</th>
       <th class="num">נקודות</th><th>ימים</th><th class="num">פעיל</th><th></th></tr></thead><tbody>
-      ${items.map(i => `<tr><td>${esc(i.name)}</td><td>${KIND[i.kind]}</td><td>${i.general ? 'רשימה כללית' : SHIFT[i.shift]}</td>
+      ${items.map(i => `<tr><td>${esc(i.name)}${range(i)}</td><td>${KIND[i.kind]}</td><td>${i.general ? 'רשימה כללית' : SHIFT[i.shift]}</td>
         <td class="num">${i.kind === 'exam' ? 'לפי ציון' : i.points}</td>
         <td>${i.kind === 'exam' ? '' : i.days.split(',').filter(Boolean).map(d => DAYS[d]).join(' ')}</td>
         <td class="num">${i.active ? '✓' : ''}</td><td><button class="btn secondary small" data-edit="${i.id}">עריכה</button></td></tr>`).join('')}
     </tbody></table></div></div>
+    <div class="card"><div class="toolbar"><h2>ניקוד מיוחד לשבוע</h2><span class="spacer"></span>
+      <button class="btn secondary small" id="addspecial">+ ניקוד מיוחד</button></div>
+      <p class="muted">בשבוע שנבחר הסעיף שווה את הנקודות שכאן במקום הרגילות (למשל הכפלות בחנוכה). חל גם על מה שכבר הוזן.</p>
+      ${special.length ? `<div class="table-wrap"><table><thead><tr><th>שבוע</th><th>סעיף</th><th class="num">נקודות</th><th></th></tr></thead><tbody>
+        ${special.map(r => `<tr><td>${fmt(r.week_start)}</td><td>${esc(r.name)}</td><td class="num">${r.points}</td>
+          <td><button class="btn danger small" data-delspecial="${r.item_id}|${r.week_start}">מחיקה</button></td></tr>`).join('')}
+      </tbody></table></div>` : '<p class="muted">אין ניקוד מיוחד.</p>'}</div>
     <div class="card"><h2>המרת ציון מבחן לנקודות</h2>
       <div id="rules">${rules.map(r => ruleRow(r)).join('')}</div>
       <div class="toolbar" style="margin-top:12px"><button class="btn secondary small" id="addrule">+ שורה</button>
@@ -871,6 +880,8 @@ async function adminItems() {
     <label class="field">נקודות לפעם (במבחן לא בשימוש)<input type="number" name="points" value="${i?.points ?? 0}"></label>
     <div class="field">ימים (לסעיף יומי: ימי לימוד; לשבועי: היום שבו הוא מתקיים)<div class="form-row">${DAYS.map((d, n) =>
       `<label class="check"><input type="checkbox" name="d${n}" ${(i ? i.days.split(',') : ['0', '1', '2', '3', '4']).includes(String(n)) ? 'checked' : ''}>${d}</label>`).join('')}</div></div>
+    <div class="form-row"><label class="field">פעיל מתאריך (לא חובה)<input type="date" name="from_date" value="${i?.from_date || ''}"></label>
+      <label class="field">עד תאריך<input type="date" name="to_date" value="${i?.to_date || ''}"></label></div>
     <label class="field">סדר<input type="number" name="sort" value="${i?.sort ?? 0}"></label>
     ${i ? `<label class="check"><input type="checkbox" name="active" ${i.active ? 'checked' : ''}> פעיל</label>` : ''}`;
   const body = d => ({ ...d, shift: d.shift === 'general' ? 'office' : d.shift, general: d.shift === 'general', days: DAYS.map((_, n) => d['d' + n] ? n : null).filter(n => n !== null).join(','), active: !!d.active });
@@ -882,6 +893,16 @@ async function adminItems() {
     openDialog('עריכת סעיף', form(it), async d => {
       await api('/api/admin/items/' + it.id, { method: 'PUT', body: body(d) }); adminItems();
     });
+  });
+  main.querySelector('#addspecial').onclick = () => openDialog('ניקוד מיוחד לשבוע', `
+    <label class="field">סעיף<select name="item_id">${items.filter(i => i.kind !== 'exam').map(i => `<option value="${i.id}">${esc(i.name)}</option>`).join('')}</select></label>
+    <label class="field">תאריך כלשהו בשבוע<input type="date" name="date" required></label>
+    <label class="field">נקודות לפעם בשבוע הזה<input type="number" name="points" required></label>`, async d => {
+    await api('/api/admin/item-weeks', { body: d }); adminItems();
+  });
+  main.querySelectorAll('[data-delspecial]').forEach(b => b.onclick = async () => {
+    const [item, week] = b.dataset.delspecial.split('|');
+    await api(`/api/admin/item-weeks/${item}/${week}`, { method: 'DELETE' }); adminItems();
   });
   main.querySelector('#addrule').onclick = () => main.querySelector('#rules').insertAdjacentHTML('beforeend', ruleRow({ min: '', points: '' }));
   main.querySelector('#saverules').onclick = async () => {
