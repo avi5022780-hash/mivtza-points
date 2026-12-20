@@ -42,6 +42,7 @@ function reportDay() {
   return weekday(t) === 0 ? addDays(t, -7) : t;
 }
 const isDate = s => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
+const optDate = d => isDate(d) ? d : '';
 
 // ---------- helpers ----------
 
@@ -363,8 +364,19 @@ function entryContext(req, classId, date) {
 }
 
 // Active items with the most a student can get in the given week
+// Items limited to dates show only in weeks that overlap those dates, and an item's special
+// points for the week replace its usual points.
+const inWindow = (it, key) => (!it.from_date || it.from_date <= addDays(key, 6)) && (!it.to_date || it.to_date >= key);
+
+function weekPoints() {
+  return new Map(db.prepare('SELECT * FROM item_week_points').all().map(r => [`${r.item_id}:${r.week_start}`, r.points]));
+}
+
 function weekItems(key, daysOff) {
+  const special = weekPoints();
   return db.prepare('SELECT * FROM items WHERE active = 1 ORDER BY sort, id').all()
+    .filter(it => inWindow(it, key))
+    .map(it => ({ ...it, points: special.get(`${it.id}:${key}`) ?? it.points }))
     .map(it => ({ ...it, max: it.kind === 'daily' ? maxCount(it, key, daysOff) : it.kind === 'weekly' ? 1 : 100 }))
     .filter(it => it.max > 0);
 }
@@ -531,6 +543,7 @@ function computeTotals() {
   const items = new Map(db.prepare('SELECT * FROM items').all().map(i => [i.id, i]));
   const weeks = programWeeks();
   const vacation = new Set(weeks.filter(w => w.vacation).map(w => w.start_date));
+  const special = weekPoints();
   const perStudent = new Map(); // id -> { total, byWeek: {start: pts}, byItem: {id: pts} }
   const get = id => {
     if (!perStudent.has(id)) perStudent.set(id, { total: 0, byWeek: {}, byItem: {} });
@@ -541,7 +554,8 @@ function computeTotals() {
     if (!item) continue;
     const ws = weekStart(e.date);
     if (vacation.has(ws)) continue;
-    const pts = pointsFor(item, e.value, rules);
+    const sp = special.get(`${item.id}:${ws}`);
+    const pts = pointsFor(sp == null ? item : { ...item, points: sp }, e.value, rules);
     const st = get(e.student_id);
     st.total += pts;
     st.byWeek[ws] = (st.byWeek[ws] || 0) + pts;
@@ -928,20 +942,45 @@ app.post('/api/admin/yemot/regenerate', adminOnly, wrap(req => {
 app.get('/api/admin/items', staff, wrap(() => ({ items: db.prepare('SELECT * FROM items ORDER BY sort, id').all() })));
 
 app.post('/api/admin/items', adminOnly, wrap(req => {
-  const { name, kind, shift, points, days, general } = req.body || {};
+  const { name, kind, shift, points, days, general, from_date, to_date } = req.body || {};
   if (!name) fail(400, 'יש למלא שם סעיף');
   const sort = db.prepare('SELECT COALESCE(MAX(sort), 0) + 1 AS n FROM items').get().n;
-  db.prepare('INSERT INTO items (name, kind, shift, points, days, sort, general) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .run(name, kind, shift, Number(points) || 0, days ?? '0,1,2,3,4', sort, general ? 1 : 0);
+  db.prepare('INSERT INTO items (name, kind, shift, points, days, sort, general, from_date, to_date) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(name, kind, shift, Number(points) || 0, days ?? '0,1,2,3,4', sort, general ? 1 : 0, optDate(from_date), optDate(to_date));
   audit(req.user.id, 'item-create', name);
   return { ok: true };
 }));
 
 app.put('/api/admin/items/:id', adminOnly, wrap(req => {
-  const { name, kind, shift, points, days, sort, active, general } = req.body || {};
-  db.prepare('UPDATE items SET name = ?, kind = ?, shift = ?, points = ?, days = ?, sort = ?, active = ?, general = ? WHERE id = ?')
-    .run(name, kind, shift, Number(points) || 0, days ?? '', Number(sort) || 0, active ? 1 : 0, general ? 1 : 0, Number(req.params.id));
+  const { name, kind, shift, points, days, sort, active, general, from_date, to_date } = req.body || {};
+  db.prepare(`UPDATE items SET name = ?, kind = ?, shift = ?, points = ?, days = ?, sort = ?, active = ?, general = ?,
+    from_date = ?, to_date = ? WHERE id = ?`)
+    .run(name, kind, shift, Number(points) || 0, days ?? '', Number(sort) || 0, active ? 1 : 0, general ? 1 : 0,
+      optDate(from_date), optDate(to_date), Number(req.params.id));
   audit(req.user.id, 'item-update', { name, points });
+  return { ok: true };
+}));
+
+// Special points for an item in one week (e.g. Chanukah)
+app.get('/api/admin/item-weeks', staff, wrap(() => ({
+  rows: db.prepare(`SELECT w.*, i.name FROM item_week_points w JOIN items i ON i.id = w.item_id
+    ORDER BY w.week_start, i.sort, i.id`).all(),
+})));
+
+app.post('/api/admin/item-weeks', adminOnly, wrap(req => {
+  const { item_id, date, points } = req.body || {};
+  const item = db.prepare('SELECT * FROM items WHERE id = ?').get(Number(item_id));
+  if (!item || !isDate(date) || !Number.isInteger(Number(points))) fail(400, 'נתונים חסרים');
+  if (item.kind === 'exam') fail(400, 'במבחן הנקודות לפי ציון');
+  const ws = weekStart(date);
+  db.prepare('INSERT OR REPLACE INTO item_week_points (item_id, week_start, points) VALUES (?, ?, ?)').run(item.id, ws, Number(points));
+  audit(req.user.id, 'item-week', { name: item.name, week: ws, points: Number(points) });
+  return { ok: true };
+}));
+
+app.delete('/api/admin/item-weeks/:item/:week', adminOnly, wrap(req => {
+  db.prepare('DELETE FROM item_week_points WHERE item_id = ? AND week_start = ?').run(Number(req.params.item), req.params.week);
+  audit(req.user.id, 'item-week-delete', { item: req.params.item, week: req.params.week });
   return { ok: true };
 }));
 

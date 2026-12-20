@@ -134,6 +134,17 @@ if (addColumn('students', 'registered', 'INTEGER NOT NULL DEFAULT 0')) {
   db.exec("UPDATE items SET general = 1 WHERE shift = 'office'");
 }
 
+// v7: items that run only between two dates (e.g. a Chanukah item), and special points for an
+// item in chosen weeks (e.g. double points on Chanukah). Dates are YYYY-MM-DD, '' = no limit.
+addColumn('items', 'from_date', "TEXT NOT NULL DEFAULT ''");
+addColumn('items', 'to_date', "TEXT NOT NULL DEFAULT ''");
+db.exec(`CREATE TABLE IF NOT EXISTS item_week_points (
+  item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  week_start TEXT NOT NULL,
+  points INTEGER NOT NULL,
+  PRIMARY KEY (item_id, week_start)
+)`);
+
 function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex');
   const hash = crypto.scryptSync(password, salt, 64).toString('hex');
@@ -193,6 +204,30 @@ function seed() {
   }
 }
 seed();
+// Chanukah 5787 (Shabbat 5.12.2026 to Shabbat 12.12.2026), set up once; it can be changed later
+// in "הגדרת ניקוד". Shabbat shacharit on both Shabbatot is worth 20, Sunday shacharit 10
+// (the regular 5 from the daily count plus a 5 point Chanukah item), and Kollel Chanukah 5.
+function seedChanukah5787() {
+  if (db.prepare("SELECT 1 FROM settings WHERE key = 'chanukah_5787'").get()) return;
+  if (db.prepare('SELECT COUNT(*) AS n FROM items').get().n === 0) return;
+  db.exec('BEGIN');
+  try {
+    const shabbat = db.prepare(`SELECT id FROM items WHERE name LIKE 'שחרית שב%' AND kind = 'weekly'`).all();
+    const over = db.prepare('INSERT OR REPLACE INTO item_week_points (item_id, week_start, points) VALUES (?, ?, 20)');
+    for (const it of shabbat) for (const ws of ['2026-11-29', '2026-12-06']) over.run(it.id, ws);
+    const sort = (db.prepare('SELECT MAX(sort) AS m FROM items').get().m ?? 0) + 1;
+    const ins = db.prepare(`INSERT INTO items (name, kind, shift, points, days, sort, general, from_date, to_date)
+      VALUES (?, ?, ?, 5, ?, ?, ?, '2026-12-06', '2026-12-12')`);
+    ins.run("תוספת שחרית יום א' חנוכה", 'weekly', 'morning', '0', sort, 0);
+    ins.run('כוילל חנוכה', 'daily', 'office', '0,1,2,3,4,5', sort + 1, 1);
+    db.prepare("INSERT INTO settings (key, value) VALUES ('chanukah_5787', '1')").run();
+    db.exec('COMMIT');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+}
+seedChanukah5787();
 // Nobody is asked to replace the password they were given (the forced change confused teachers).
 db.exec('UPDATE users SET must_change = 0 WHERE must_change = 1');
 
