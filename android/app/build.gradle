@@ -1,0 +1,41 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'il.mivtza.station'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'il.mivtza.station'
+        minSdk 26
+        targetSdk 34
+        versionCode 1
+        versionName '1.0'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    testOptions { unitTests { includeAndroidResources = true } }
+    // The signing key is never in the repository. Without these variables the release APK is unsigned.
+    if (System.getenv('STATION_KEYSTORE')) {
+        signingConfigs {
+            station {
+                storeFile file(System.getenv('STATION_KEYSTORE'))
+                storePassword System.getenv('STATION_KEY_PASSWORD')
+                keyAlias 'station'
+                keyPassword System.getenv('STATION_KEY_PASSWORD')
+            }
+        }
+        buildTypes { release { signingConfig signingConfigs.station } }
+    }
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.14.1'
+}
+
+// The station test talks to a running trial copy (npm run demo); see StationTest.
+tasks.withType(Test).configureEach {
+    testLogging { events 'passed', 'failed', 'skipped'; exceptionFormat 'full' }
+    outputs.upToDateWhen { false }
+}

@@ -2,7 +2,8 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const express = require('express');
-const { db, DB_PATH, STORAGE_TEMPORARY, hashPassword, checkPassword, getSettings, backup } = require('./db');
+const { db, DB_PATH, DEMO, STORAGE_TEMPORARY, hashPassword, checkPassword, getSettings, backup } = require('./db');
+const setupNfc = require('./nfc');
 
 const app = express();
 app.set('trust proxy', 1);
@@ -151,7 +152,7 @@ const needsSetup = () => db.prepare('SELECT COUNT(*) AS n FROM users').get().n =
 
 app.get('/api/public', wrap(() => {
   const s = getSettings();
-  return { program_name: s.program_name, logo: s.logo, needs_setup: needsSetup(), storage_temporary: STORAGE_TEMPORARY };
+  return { program_name: s.program_name, logo: s.logo, needs_setup: needsSetup(), storage_temporary: STORAGE_TEMPORARY, demo: DEMO };
 }));
 
 function startSession(req, res, user) {
@@ -286,7 +287,7 @@ app.get('/api/me', wrap(req => {
   const s = getSettings();
   return {
     user: publicUser(req.user),
-    settings: { program_name: s.program_name, logo: s.logo, target: Number(s.target),
+    settings: { program_name: s.program_name, logo: s.logo, demo: DEMO, target: Number(s.target),
                 edit_days: Number(s.edit_days), exam_rules: JSON.parse(s.exam_rules) },
     today: today(),
     report_day: reportDay(),
@@ -397,6 +398,15 @@ function readValues(key, items, students) {
   return values;
 }
 
+// Cells that belong to the NFC stickers (shown, not editable), and late-arrival points per student.
+function stickerInfo(key, items, students) {
+  const bySticker = nfc.stickerCells();
+  const ids = new Set(items.map(i => i.id));
+  const late = {};
+  for (const l of nfc.latePoints()) if (ids.has(l.item_id) && weekStart(l.date) === key) late[l.student_id] = (late[l.student_id] || 0) + l.points;
+  return { sticker_cells: students.flatMap(s => items.filter(i => bySticker(s.id, i.id, key)).map(i => `${s.id}:${i.id}`)), late_points: late };
+}
+
 function saveChanges(user, items, studentIds, key, changes) {
   if (!Array.isArray(changes)) fail(400, 'נתונים חסרים');
   const allowedItems = new Map(items.map(i => [i.id, i]));
@@ -405,11 +415,14 @@ function saveChanges(user, items, studentIds, key, changes) {
     DO UPDATE SET value = excluded.value, updated_by = excluded.updated_by, updated_at = excluded.updated_at`);
   const del = db.prepare('DELETE FROM entries WHERE student_id = ? AND item_id = ? AND date = ?');
   const now = new Date().toISOString();
+  const bySticker = nfc.stickerCells();
   db.exec('BEGIN');
   try {
     for (const c of changes) {
       const item = allowedItems.get(Number(c.item_id));
       if (!item || !studentIds.has(Number(c.student_id))) fail(400, 'שינוי לא מורשה');
+      if (bySticker(c.student_id, item.id, key)) fail(400, `${item.name} מדווח במדבקות אצל התלמיד הזה. לתיקון: מדבקות NFC`);
+      nfc.handEdited(Number(c.student_id), item.id, key);
       if (c.value === null || c.value === '' || c.value === 0 && item.kind !== 'exam') {
         del.run(c.student_id, item.id, key);
       } else {
@@ -434,7 +447,7 @@ app.get('/api/entry', wrap(req => {
   const values = readValues(key, items, students);
   return {
     class: { id: cls.id, name: cls.name, shift: cls.shift },
-    items, students, values,
+    items, students, values, ...stickerInfo(key, items, students),
     locked: isLocked(req.user, lastDay),
     future: key > today(),
     days_off: db.prepare('SELECT * FROM days_off WHERE date IN (' + [...daysOff].map(() => '?').join(',') + ') ORDER BY date').all(...daysOff),
@@ -467,9 +480,12 @@ app.post('/api/entry/move', staff, wrap(req => {
   const students = db.prepare(`SELECT id FROM students WHERE ${groupColumn(cls)} = ?`).all(cls.id).map(s => s.id);
   if (!ids.length || !students.length) fail(400, 'אין מה להעביר');
   const where = `item_id IN (${ids.map(() => '?').join(',')}) AND student_id IN (${students.map(() => '?').join(',')})`;
-  const rows = db.prepare(`SELECT * FROM entries WHERE date = ? AND ${where}`).all(key, ...ids, ...students);
+  // weeks reported by stickers have real dates, so they never move and are never overwritten
+  const bySticker = nfc.stickerCells();
+  const movable = r => !bySticker(r.student_id, r.item_id, key) && !bySticker(r.student_id, r.item_id, target);
+  const rows = db.prepare(`SELECT * FROM entries WHERE date = ? AND ${where}`).all(key, ...ids, ...students).filter(movable);
   if (!rows.length) fail(400, 'אין ערכים בשבוע הזה להעברה');
-  const clash = db.prepare(`SELECT COUNT(*) AS n FROM entries WHERE date = ? AND ${where}`).get(target, ...ids, ...students).n;
+  const clash = db.prepare(`SELECT * FROM entries WHERE date = ? AND ${where}`).all(target, ...ids, ...students).filter(movable).length;
   if (clash && !overwrite) fail(409, `בשבוע היעד כבר יש ${clash} ערכים לקבוצה הזו. סמן "להחליף" כדי שהערכים מהשבוע הזה יחליפו אותם.`);
   const now = new Date().toISOString();
   const ins = db.prepare(`INSERT INTO entries (student_id, item_id, date, value, updated_by, updated_at)
@@ -482,7 +498,11 @@ app.post('/api/entry/move', staff, wrap(req => {
       const max = targetMax.get(r.item_id);
       if (max) { ins.run(r.student_id, r.item_id, target, Math.min(r.value, max), req.user.id, now); moved++; }
     }
-    db.prepare(`DELETE FROM entries WHERE date = ? AND ${where}`).run(key, ...ids, ...students);
+    const del = db.prepare('DELETE FROM entries WHERE student_id = ? AND item_id = ? AND date = ?');
+    for (const r of rows) {
+      del.run(r.student_id, r.item_id, key);
+      for (const ws of [key, target]) nfc.handEdited(r.student_id, r.item_id, ws);
+    }
     db.exec('COMMIT');
   } catch (e) {
     db.exec('ROLLBACK');
@@ -518,7 +538,7 @@ app.get('/api/general', wrap(req => {
   staffOnly(req.user);
   const { key, daysOff, items, students } = generalContext(req.query.date, req.query.reg);
   return {
-    items, students, values: readValues(key, items, students),
+    items, students, values: readValues(key, items, students), ...stickerInfo(key, items, students),
     locked: false, future: key > today(),
     days_off: db.prepare('SELECT * FROM days_off WHERE date IN (' + [...daysOff].map(() => '?').join(',') + ') ORDER BY date').all(...daysOff),
     week: weekFor(key), week_start: key,
@@ -560,6 +580,14 @@ function computeTotals() {
     st.total += pts;
     st.byWeek[ws] = (st.byWeek[ws] || 0) + pts;
     st.byItem[item.id] = (st.byItem[item.id] || 0) + pts;
+  }
+  for (const l of nfc.latePoints()) {
+    const ws = weekStart(l.date);
+    if (vacation.has(ws)) continue;
+    const st = get(l.student_id);
+    st.total += l.points;
+    st.byWeek[ws] = (st.byWeek[ws] || 0) + l.points;
+    st.byItem[l.item_id] = (st.byItem[l.item_id] || 0) + l.points;
   }
   for (const b of db.prepare('SELECT student_id, week_start, points FROM bonuses').all()) {
     const st = get(b.student_id);
@@ -1067,7 +1095,10 @@ app.get('/api/admin/audit', staff, wrap(() => ({
                     ORDER BY a.id DESC LIMIT 300`).all(),
 })));
 
-app.use('/api', (req, res) => res.status(404).json({ error: 'לא נמצא' }));
+const nfc = setupNfc({ app, db, demo: DEMO, wrap, fail, staff, adminOnly, audit, isDate, today, weekday, addDays, weekStart,
+  inWindow, getSettings, computeTotals });
+
+app.use(['/api', '/station/api'], (req, res) => res.status(404).json({ error: 'לא נמצא' }));
 app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
 
 backup();

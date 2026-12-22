@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">עמדת נוכחות</string>
+    <style name="Station" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">#2F4BD8</item>
+        <item name="android:windowBackground">@android:color/white</item>
+    </style>
+</resources>

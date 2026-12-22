@@ -8,7 +8,10 @@ const DATA_DIR = process.env.RAILWAY_VOLUME_MOUNT_PATH || process.env.DATA_DIR |
 const STORAGE_TEMPORARY = !!(process.env.RAILWAY_PROJECT_ID || process.env.RAILWAY_ENVIRONMENT_NAME)
   && !process.env.RAILWAY_VOLUME_MOUNT_PATH;
 fs.mkdirSync(DATA_DIR, { recursive: true });
-const DB_PATH = path.join(DATA_DIR, 'mivtza.db');
+// DEMO=1 runs the trial copy: a separate database file with made-up students, never the real one.
+const DEMO = process.env.DEMO === '1';
+const DB_NAME = DEMO ? 'mivtza-demo' : 'mivtza';
+const DB_PATH = path.join(DATA_DIR, `${DB_NAME}.db`);
 
 const db = new DatabaseSync(DB_PATH);
 db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
@@ -145,6 +148,80 @@ db.exec(`CREATE TABLE IF NOT EXISTS item_week_points (
   PRIMARY KEY (item_id, week_start)
 )`);
 
+// v8: attendance by NFC stickers (see nfc.js). Nothing here changes existing data: until an admin marks a
+// pilot group and activities, all of it stays empty and unused.
+addColumn('students', 'nfc_pilot', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('students', 'nfc_from', "TEXT NOT NULL DEFAULT ''"); // Sunday from which stickers give points, '' = trial
+addColumn('items', 'nfc', 'INTEGER NOT NULL DEFAULT 0');
+addColumn('items', 'late_points', 'INTEGER NOT NULL DEFAULT 0');
+db.exec(`
+CREATE TABLE IF NOT EXISTS stations (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  location TEXT NOT NULL DEFAULT '',
+  active INTEGER NOT NULL DEFAULT 1,
+  token_hash TEXT UNIQUE,
+  pair_hash TEXT,
+  pair_expires INTEGER NOT NULL DEFAULT 0,
+  last_seen TEXT,
+  last_scan TEXT,
+  created_at TEXT NOT NULL
+);
+-- one row per assignment, kept as history; a sticker and a student have one active assignment at most
+CREATE TABLE IF NOT EXISTS tags (
+  id INTEGER PRIMARY KEY,
+  uid TEXT NOT NULL,
+  student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+  active INTEGER NOT NULL DEFAULT 1,
+  assigned_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  assigned_at TEXT NOT NULL,
+  ended_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  ended_at TEXT,
+  reason TEXT NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS tags_uid ON tags(uid) WHERE active = 1;
+CREATE UNIQUE INDEX IF NOT EXISTS tags_student ON tags(student_id) WHERE active = 1;
+-- weekday NULL = every day of the item; a row for one weekday replaces it on that day
+CREATE TABLE IF NOT EXISTS item_windows (
+  id INTEGER PRIMARY KEY,
+  item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  weekday INTEGER,
+  start TEXT NOT NULL,
+  present_until TEXT NOT NULL,
+  late_until TEXT NOT NULL
+);
+-- one row per student, activity and day. counted = 0: recorded on trial, gives no points
+CREATE TABLE IF NOT EXISTS attendance (
+  student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+  item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  date TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('present','late')),
+  source TEXT NOT NULL CHECK (source IN ('sticker','manual')),
+  at TEXT,
+  station_id INTEGER REFERENCES stations(id) ON DELETE SET NULL,
+  counted INTEGER NOT NULL DEFAULT 0,
+  updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (student_id, item_id, date)
+);
+CREATE INDEX IF NOT EXISTS attendance_date ON attendance(date);
+-- every touch of a sticker, with the answer it got (sent again if the station repeats the report)
+CREATE TABLE IF NOT EXISTS scans (
+  id INTEGER PRIMARY KEY,
+  station_id INTEGER NOT NULL REFERENCES stations(id) ON DELETE CASCADE,
+  scan_id TEXT NOT NULL,
+  uid TEXT NOT NULL,
+  student_id INTEGER REFERENCES students(id) ON DELETE SET NULL,
+  item_id INTEGER REFERENCES items(id) ON DELETE SET NULL,
+  result TEXT NOT NULL,
+  scanned_at TEXT NOT NULL,
+  received_at TEXT NOT NULL,
+  response TEXT NOT NULL,
+  UNIQUE (station_id, scan_id)
+);
+CREATE INDEX IF NOT EXISTS scans_student ON scans(student_id, scanned_at);
+`);
+
 function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex');
   const hash = crypto.scryptSync(password, salt, 64).toString('hex');
@@ -240,11 +317,11 @@ function getSettings() {
 function backup() {
   const dir = path.join(DATA_DIR, 'backups');
   fs.mkdirSync(dir, { recursive: true });
-  const file = path.join(dir, `mivtza-${new Date().toISOString().slice(0, 10)}.db`);
+  const file = path.join(dir, `${DB_NAME}-${new Date().toISOString().slice(0, 10)}.db`);
   if (!fs.existsSync(file)) db.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`);
-  const old = fs.readdirSync(dir).filter(f => f.endsWith('.db')).sort().slice(0, -14);
+  const old = fs.readdirSync(dir).filter(f => f.startsWith(DB_NAME + '-2') && f.endsWith('.db')).sort().slice(0, -14);
   for (const f of old) fs.unlinkSync(path.join(dir, f));
   return file;
 }
 
-module.exports = { db, DB_PATH, STORAGE_TEMPORARY, hashPassword, checkPassword, getSettings, backup };
+module.exports = { db, DB_PATH, DEMO, STORAGE_TEMPORARY, hashPassword, checkPassword, getSettings, backup };

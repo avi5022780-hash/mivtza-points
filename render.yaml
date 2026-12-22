@@ -1,0 +1,17 @@
+# The trial copy only (made-up students), on Render's free plan. The live system does not run from this file.
+# Free services keep no files: after 15 idle minutes or a restart the trial starts from the beginning.
+services:
+  - type: web
+    name: mivtza-nisayon
+    runtime: node
+    plan: free
+    region: frankfurt
+    buildCommand: npm ci
+    startCommand: npm run demo
+    healthCheckPath: /api/public
+    autoDeployTrigger: off
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: ADMIN_PASSWORD
+        sync: false

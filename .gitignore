@@ -1,2 +1,8 @@
 node_modules
 data
+android/build
+
+android/.gradle
+android/app/build
+android/local.properties
+*.jks
