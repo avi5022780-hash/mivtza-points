@@ -5,7 +5,9 @@
   "description": "מערכת עדכון נקודות למבצע",
   "main": "server.js",
   "scripts": {
-    "start": "node --disable-warning=ExperimentalWarning server.js"
+    "start": "node --disable-warning=ExperimentalWarning server.js",
+    "demo": "node --disable-warning=ExperimentalWarning demo.js",
+    "test": "node --disable-warning=ExperimentalWarning --test \"test/*.test.js\""
   },
   "engines": {
     "node": ">=22.13"

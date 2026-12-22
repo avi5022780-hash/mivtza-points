@@ -123,7 +123,7 @@ async function renderLogin() {
 function navLinks() {
   const links = [['#/entry', 'הזנת נקודות'], ['#/dashboard', 'דשבורד'], ['#/report', 'דוחות']];
   if (isStaff()) links.splice(1, 0, ['#/general', 'רשימה כללית']);
-  if (isStaff()) links.push(['#/admin/students', 'תלמידים'], ['#/admin/classes', 'קבוצות'], ['#/admin/weeks', 'לוח שבועות']);
+  if (isStaff()) links.push(['#/admin/students', 'תלמידים'], ['#/admin/classes', 'קבוצות'], ['#/admin/weeks', 'לוח שבועות'], ['#/admin/nfc', 'מדבקות NFC']);
   if (isAdmin()) links.push(['#/admin/users', 'משתמשים'], ['#/admin/items', 'הגדרת ניקוד'], ['#/admin/settings', 'הגדרות']);
   if (isStaff()) links.push(['#/admin/log', 'יומן שינויים']);
   return links;
@@ -140,6 +140,7 @@ function shell(content) {
       <div class="userbox"><span>${esc(state.me.display_name)} · ${ROLE[state.me.role]}</span>
         <button id="pw">סיסמה</button><button id="logout">יציאה</button></div>
     </header>
+    ${state.settings.demo ? '<div class="demo-banner">עותק ניסיון. התלמידים והנקודות כאן אינם אמיתיים.</div>' : ''}
     ${state.settings.storage_temporary && state.me.role !== 'teacher' ? `<div class="storage-warning">
       שים לב: לשרת לא מחובר אחסון קבוע (Volume) ב-Railway, ולכן כל הנתונים יימחקו בעדכון הבא של האתר.
       יש לחבר Volume לשירות לפני שממשיכים להזין נתונים.</div>` : ''}
@@ -258,6 +259,7 @@ function renderGrid(grid, data, save, emptyText) {
     `${dayName(d.date)}${d.note ? ' (' + esc(d.note) + ')' : ''}`).join(', ')}. המקסימום בכל סעיף כבר מתחשב בזה.</div>`;
   if (data.future) notice += '<div class="notice">זה שבוע עתידי. אפשר להזין רק עד השבוע הנוכחי.</div>';
   if (data.locked) notice += '<div class="notice bad">הזמן לעדכון השבוע הזה עבר. לתיקון פנה למזכיר.</div>';
+  if (data.sticker_cells?.length) notice += '<div class="notice ok">תאים עם מסגרת מקווקוות מתעדכנים לבד מהמדבקות, ואין צורך להזין אותם.</div>';
   if (!data.items.length) { grid.innerHTML = notice + `<div class="empty">${emptyText}</div>`; return; }
   if (!data.students.length) { grid.innerHTML = notice + '<div class="empty">אין תלמידים בקבוצה.</div>'; return; }
 
@@ -265,7 +267,8 @@ function renderGrid(grid, data, save, emptyText) {
   const values = data.values;
   const itemById = new Map(data.items.map(it => [it.id, it]));
   const ptsOf = (it, v) => v == null ? 0 : it.kind === 'exam' ? examPts(v) : v * it.points;
-  const rowTotal = s => data.items.reduce((a, it) => a + ptsOf(it, values[`${s.id}:${it.id}`]), 0);
+  const rowTotal = s => data.items.reduce((a, it) => a + ptsOf(it, values[`${s.id}:${it.id}`]), data.late_points?.[s.id] || 0);
+  const stickers = new Set(data.sticker_cells || []);
   const counterHtml = (it, v) => it.kind === 'weekly' ? '✓' : (v || '');
 
   grid.innerHTML = notice + `<div class="table-wrap"><table class="entry"><thead><tr><th class="name">תלמיד</th>
@@ -279,7 +282,7 @@ function renderGrid(grid, data, save, emptyText) {
         const v = values[`${s.id}:${it.id}`];
         return `<td class="num">${it.kind === 'exam'
           ? `<input type="number" class="grade-input" min="0" max="100" data-s="${s.id}" data-i="${it.id}" value="${v ?? ''}" ${readOnly ? 'disabled' : ''}><span class="grade-pts" id="gp-${s.id}-${it.id}">${v != null ? examPts(v) + ' נק\'' : ''}</span>`
-          : `<button class="cell-toggle ${cellClass(it, v)}" data-s="${s.id}" data-i="${it.id}" ${readOnly ? 'disabled' : ''}>${counterHtml(it, v)}</button>`}</td>`;
+          : `<button class="cell-toggle ${cellClass(it, v)}" data-s="${s.id}" data-i="${it.id}" ${stickers.has(`${s.id}:${it.id}`) ? 'disabled data-sticker title="מדווח במדבקה"' : readOnly ? 'disabled' : ''}>${counterHtml(it, v)}</button>`}</td>`;
       }).join('')}
       <td class="num rowtotal" id="rt-${s.id}">${rowTotal(s)}</td></tr>`).join('')}
     </tbody></table></div>`;
@@ -325,7 +328,7 @@ function renderGrid(grid, data, save, emptyText) {
   });
   grid.querySelectorAll('[data-all]').forEach(btn => btn.onclick = () => {
     const it = itemById.get(Number(btn.dataset.all));
-    const cells = [...grid.querySelectorAll(`.cell-toggle[data-i="${it.id}"]`)];
+    const cells = [...grid.querySelectorAll(`.cell-toggle[data-i="${it.id}"]:not(:disabled)`)];
     const allFull = cells.every(c => values[`${c.dataset.s}:${it.id}`] === it.max);
     cells.forEach(c => setCell(c, allFull ? 0 : it.max));
   });
@@ -641,7 +644,7 @@ async function viewBlankList(r) {
 
 async function viewAdmin(tab) {
   const views = { users: adminUsers, classes: adminClasses, students: adminStudents, items: adminItems,
-                  weeks: adminWeeks, settings: adminSettings, log: adminLog };
+                  weeks: adminWeeks, settings: adminSettings, nfc: adminNfc, log: adminLog };
   if (!views[tab]) tab = 'students';
   if (['users', 'items', 'settings'].includes(tab) && !isAdmin()) tab = 'students';
   if (!isStaff()) { location.hash = '#/entry'; return; }
@@ -1040,6 +1043,8 @@ async function adminLog() {
   const { rows } = await api('/api/admin/audit');
   const ACT = { entry: 'הזנת נקודות', 'login-failed': 'כניסה שנכשלה', 'entry-move': 'העברת הזנה לשבוע אחר', 'phone-check': 'בדיקת נקודות בטלפון', 'phone-denied': 'קו טלפון: קוד שגוי', bonus: 'נקודות מיוחדות', 'bonus-delete': 'מחיקת נקודות מיוחדות', 'user-create': 'משתמש חדש',
     'user-update': 'עדכון משתמש', 'class-create': 'קבוצה חדשה', 'class-update': 'עדכון קבוצה', 'class-delete': 'מחיקת קבוצה',
+    'nfc-pilot': 'מדבקות: קבוצת ניסוי', 'nfc-start': 'מדבקות: תחילת ניקוד', 'nfc-item': 'מדבקות: שעות פעילות', 'nfc-station': 'מדבקות: עמדה',
+    'nfc-station-pair': 'מדבקות: עמדה חוברה', 'nfc-tag': 'שיוך מדבקה', 'nfc-tag-cancel': 'ביטול מדבקה', 'nfc-fix': 'תיקון נוכחות',
     'student-create': 'תלמיד חדש', 'student-update': 'עדכון תלמיד', 'student-import': 'ייבוא תלמידים', 'item-create': 'סעיף חדש',
     'item-update': 'עדכון סעיף', settings: 'הגדרות', 'weeks-generate': 'יצירת שבועות', 'week-update': 'עדכון שבוע', 'day-off': 'יום ללא לימודים' };
   const detail = d => {

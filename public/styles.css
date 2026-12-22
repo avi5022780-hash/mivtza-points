@@ -227,3 +227,18 @@ dialog .actions { display: flex; gap: 8px; justify-content: flex-start; margin-t
   .cell-toggle { width: 36px; height: 34px; }
   th, td { padding: 8px; }
 }
+
+/* ---------- NFC stickers ---------- */
+.demo-banner { background: var(--gold-soft); color: #7a5600; border-bottom: 2px solid var(--gold); padding: 10px 20px; font-weight: 600; text-align: center; font-size: 16px; }
+.cell-toggle[data-sticker] { border-style: dashed; opacity: 1; }
+.nfc, .nfc-tabs, .nfc th, .nfc .btn, .nfc label.field, .nfc label.check, .nfc .badge { font-size: 16px; }
+.nfc th { white-space: normal; font-weight: 500; }
+.mark { min-width: 84px; min-height: 46px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--muted); cursor: pointer; font-weight: 600; }
+.mark small { display: block; font-size: 14px; font-weight: 400; }
+.mark.present { background: var(--ok-soft); color: #12704a; border-color: transparent; }
+.mark.late { background: var(--gold-soft); color: #7a5600; border-color: transparent; }
+.nfc td.differs { background: var(--bad-soft); font-weight: 600; }
+.pair-url { font-size: 18px; margin: 0; overflow-wrap: anywhere; }
+.pair-code { font-size: 40px; font-weight: 700; letter-spacing: 4px; margin: 0; }
+input[type=time], input[type=datetime-local] { border: 1px solid var(--border); background: var(--surface); border-radius: 10px; padding: 9px 12px; min-width: 0; }
+.hours { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; padding: 8px 0; border-bottom: 1px solid var(--border); }
