@@ -120,7 +120,7 @@ public class MainActivity extends Activity implements NfcAdapter.ReaderCallback 
         EditText address = field("כתובת האתר", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         address.setText(api.get("base"));
         EditText code = field("קוד החיבור (8 ספרות)", InputType.TYPE_CLASS_NUMBER);
-        EditText pin = field("קוד ניהול לעמדה, לבחירתך (4 ספרות לפחות)", InputType.TYPE_CLASS_NUMBER);
+        EditText pin = field("קוד ניהול לבחירתך (4 ספרות)", InputType.TYPE_CLASS_NUMBER);
         TextView error = text("", 18, RED, false);
         Button go = new Button(this);
         go.setText("חיבור");
