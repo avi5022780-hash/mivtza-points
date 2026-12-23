@@ -145,6 +145,12 @@ db.exec(`CREATE TABLE IF NOT EXISTS item_week_points (
   PRIMARY KEY (item_id, week_start)
 )`);
 
+// v8: weeks in which every exam is worth more (e.g. factor 2 = double points for one parasha)
+db.exec(`CREATE TABLE IF NOT EXISTS exam_week_factors (
+  week_start TEXT PRIMARY KEY,
+  factor INTEGER NOT NULL
+)`);
+
 function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex');
   const hash = crypto.scryptSync(password, salt, 64).toString('hex');

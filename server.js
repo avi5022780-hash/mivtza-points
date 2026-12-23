@@ -59,7 +59,8 @@ function examPoints(grade, rules) {
 function pointsFor(item, value, rules) {
   if (value == null) return 0;
   // daily items hold the number of times attended that week; weekly items hold 1
-  return item.kind === 'exam' ? examPoints(value, rules) : item.points * value;
+  // exam_factor multiplies exam points in weeks set for it (e.g. double points)
+  return item.kind === 'exam' ? examPoints(value, rules) * (item.exam_factor || 1) : item.points * value;
 }
 
 // Daily items used to be stored one row per day. They are now one row per week holding a count,
@@ -372,11 +373,16 @@ function weekPoints() {
   return new Map(db.prepare('SELECT * FROM item_week_points').all().map(r => [`${r.item_id}:${r.week_start}`, r.points]));
 }
 
+function examFactors() {
+  return new Map(db.prepare('SELECT * FROM exam_week_factors').all().map(r => [r.week_start, r.factor]));
+}
+
 function weekItems(key, daysOff) {
   const special = weekPoints();
+  const examFactor = examFactors().get(key) ?? 1;
   return db.prepare('SELECT * FROM items WHERE active = 1 ORDER BY sort, id').all()
     .filter(it => inWindow(it, key))
-    .map(it => ({ ...it, points: special.get(`${it.id}:${key}`) ?? it.points }))
+    .map(it => ({ ...it, points: special.get(`${it.id}:${key}`) ?? it.points, exam_factor: examFactor }))
     .map(it => ({ ...it, max: it.kind === 'daily' ? maxCount(it, key, daysOff) : it.kind === 'weekly' ? 1 : 100 }))
     .filter(it => it.max > 0);
 }
@@ -544,6 +550,7 @@ function computeTotals() {
   const weeks = programWeeks();
   const vacation = new Set(weeks.filter(w => w.vacation).map(w => w.start_date));
   const special = weekPoints();
+  const factors = examFactors();
   const perStudent = new Map(); // id -> { total, byWeek: {start: pts}, byItem: {id: pts} }
   const get = id => {
     if (!perStudent.has(id)) perStudent.set(id, { total: 0, byWeek: {}, byItem: {} });
@@ -554,8 +561,7 @@ function computeTotals() {
     if (!item) continue;
     const ws = weekStart(e.date);
     if (vacation.has(ws)) continue;
-    const sp = special.get(`${item.id}:${ws}`);
-    const pts = pointsFor(sp == null ? item : { ...item, points: sp }, e.value, rules);
+    const pts = pointsFor({ ...item, points: special.get(`${item.id}:${ws}`) ?? item.points, exam_factor: factors.get(ws) }, e.value, rules);
     const st = get(e.student_id);
     st.total += pts;
     st.byWeek[ws] = (st.byWeek[ws] || 0) + pts;
@@ -981,6 +987,27 @@ app.post('/api/admin/item-weeks', adminOnly, wrap(req => {
 app.delete('/api/admin/item-weeks/:item/:week', adminOnly, wrap(req => {
   db.prepare('DELETE FROM item_week_points WHERE item_id = ? AND week_start = ?').run(Number(req.params.item), req.params.week);
   audit(req.user.id, 'item-week-delete', { item: req.params.item, week: req.params.week });
+  return { ok: true };
+}));
+
+// Exam points multiplied in one week (e.g. double points for one parasha)
+app.get('/api/admin/exam-weeks', staff, wrap(() => ({
+  rows: db.prepare('SELECT * FROM exam_week_factors ORDER BY week_start').all(),
+})));
+
+app.post('/api/admin/exam-weeks', adminOnly, wrap(req => {
+  const { date, factor } = req.body || {};
+  const f = Number(factor);
+  if (!isDate(date) || !Number.isInteger(f) || f < 2 || f > 5) fail(400, 'נתונים חסרים');
+  const ws = weekStart(date);
+  db.prepare('INSERT OR REPLACE INTO exam_week_factors (week_start, factor) VALUES (?, ?)').run(ws, f);
+  audit(req.user.id, 'exam-week', { week: ws, factor: f });
+  return { ok: true };
+}));
+
+app.delete('/api/admin/exam-weeks/:week', adminOnly, wrap(req => {
+  db.prepare('DELETE FROM exam_week_factors WHERE week_start = ?').run(req.params.week);
+  audit(req.user.id, 'exam-week-delete', { week: req.params.week });
   return { ok: true };
 }));
 
