@@ -48,6 +48,8 @@ const shortDate = date => date.slice(8, 10) + '/' + date.slice(5, 7);
 const dateRange = (a, b) => `${shortDate(a)} עד ${shortDate(b)}`;
 const weekLabel = w => w ? (w.parasha ? `פרשת ${w.parasha}` : `שבוע ${shortDate(w.start_date)}`) : '';
 
+const factorText = f => f === 2 ? 'כפולות' : `פי ${f}`;
+
 function toast(msg, ms = 1800) {
   const bar = document.getElementById('savebar');
   bar.textContent = msg;
@@ -250,10 +252,12 @@ async function loadGrid() {
 // The entry table shared by the group screen and the general list. save(changes) stores a batch.
 function renderGrid(grid, data, save, emptyText) {
   const rules = state.settings.exam_rules;
-  const examPts = g => { for (const r of rules) if (g >= r.min) return r.points; return 0; };
+  const examFactor = data.items.find(it => it.kind === 'exam')?.exam_factor || 1;
+  const examPts = g => { for (const r of rules) if (g >= r.min) return r.points * examFactor; return 0; };
 
   let notice = '';
   if (data.week?.vacation) notice = '<div class="notice">שבוע זה מסומן כחופשה, והנקודות בו לא נספרות.</div>';
+  if (examFactor > 1) notice += `<div class="notice">בשבוע זה הנקודות על מבחנים ${factorText(examFactor)}. מזינים את הציון כרגיל, והמערכת מחשבת לבד.</div>`;
   if (data.days_off.length) notice += `<div class="notice">ימים ללא לימודים השבוע: ${data.days_off.map(d =>
     `${dayName(d.date)}${d.note ? ' (' + esc(d.note) + ')' : ''}`).join(', ')}. המקסימום בכל סעיף כבר מתחשב בזה.</div>`;
   if (data.future) notice += '<div class="notice">זה שבוע עתידי. אפשר להזין רק עד השבוע הנוכחי.</div>';
@@ -269,7 +273,7 @@ function renderGrid(grid, data, save, emptyText) {
   const counterHtml = (it, v) => it.kind === 'weekly' ? '✓' : (v || '');
 
   grid.innerHTML = notice + `<div class="table-wrap"><table class="entry"><thead><tr><th class="name">תלמיד</th>
-    ${data.items.map(it => `<th class="num">${esc(it.name)}<span class="pts">${it.kind === 'exam' ? 'ציון'
+    ${data.items.map(it => `<th class="num">${esc(it.name)}<span class="pts">${it.kind === 'exam' ? 'ציון' + (examFactor > 1 ? ' · ' + factorText(examFactor) : '')
         : it.kind === 'daily' ? `עד ${it.max} · ${it.points} נק'` : it.points + ' נק\''}</span>
       ${it.kind !== 'exam' && !readOnly ? `<button class="btn secondary small all" data-all="${it.id}">${it.kind === 'daily' ? 'מלא' : 'כולם'}</button>` : ''}</th>`).join('')}
     <th class="num">סה"כ</th></tr></thead><tbody>
@@ -845,7 +849,12 @@ function importStudents() {
 }
 
 async function adminItems() {
-  const [{ items }, { rows: special }] = await Promise.all([api('/api/admin/items'), api('/api/admin/item-weeks')]);
+  const [{ items }, { rows: special }, { rows: examWeeks }, { weeks }] = await Promise.all([
+    api('/api/admin/items'), api('/api/admin/item-weeks'), api('/api/admin/exam-weeks'), api('/api/admin/weeks')]);
+  const weekName = start => {
+    const w = weeks.find(x => x.start_date === start);
+    return `${w ? weekLabel(w) + ' · ' : ''}${dateRange(start, addDays(start, 6))}`;
+  };
   const rules = state.settings.exam_rules;
   const fmt = d => d ? d.split('-').reverse().join('/') : '';
   const range = i => i.from_date || i.to_date ? `<div class="muted">${i.from_date ? 'מ-' + fmt(i.from_date) : ''} ${i.to_date ? 'עד ' + fmt(i.to_date) : ''}</div>` : '';
@@ -868,6 +877,13 @@ async function adminItems() {
         ${special.map(r => `<tr><td>${fmt(r.week_start)}</td><td>${esc(r.name)}</td><td class="num">${r.points}</td>
           <td><button class="btn danger small" data-delspecial="${r.item_id}|${r.week_start}">מחיקה</button></td></tr>`).join('')}
       </tbody></table></div>` : '<p class="muted">אין ניקוד מיוחד.</p>'}</div>
+    <div class="card"><div class="toolbar"><h2>הכפלת מבחנים לשבוע</h2><span class="spacer"></span>
+      <button class="btn secondary small" id="addexamweek">+ הכפלה</button></div>
+      <p class="muted">בשבוע שנבחר כל המבחנים שווים יותר, לפי אותם כללי ציון. חל גם על ציונים שכבר הוזנו. שאר השבועות לא משתנים.</p>
+      ${examWeeks.length ? `<div class="table-wrap"><table><thead><tr><th>שבוע</th><th>מבחנים</th><th></th></tr></thead><tbody>
+        ${examWeeks.map(r => `<tr><td>${esc(weekName(r.week_start))}</td><td>${factorText(r.factor)}</td>
+          <td><button class="btn danger small" data-delexamweek="${r.week_start}">מחיקה</button></td></tr>`).join('')}
+      </tbody></table></div>` : '<p class="muted">אין הכפלות.</p>'}</div>
     <div class="card"><h2>המרת ציון מבחן לנקודות</h2>
       <div id="rules">${rules.map(r => ruleRow(r)).join('')}</div>
       <div class="toolbar" style="margin-top:12px"><button class="btn secondary small" id="addrule">+ שורה</button>
@@ -903,6 +919,14 @@ async function adminItems() {
   main.querySelectorAll('[data-delspecial]').forEach(b => b.onclick = async () => {
     const [item, week] = b.dataset.delspecial.split('|');
     await api(`/api/admin/item-weeks/${item}/${week}`, { method: 'DELETE' }); adminItems();
+  });
+  main.querySelector('#addexamweek').onclick = () => openDialog('הכפלת מבחנים לשבוע', `
+    <label class="field">שבוע<select name="date" required>${weeks.map(w => `<option value="${w.start_date}" ${w.start_date === weekStart(state.reportDay) ? 'selected' : ''}>${esc(weekName(w.start_date))}</option>`).join('')}</select></label>
+    <label class="field">הנקודות על מבחנים בשבוע הזה<select name="factor">${[2, 3, 4, 5].map(f => `<option value="${f}">${factorText(f)}</option>`).join('')}</select></label>`, async d => {
+    await api('/api/admin/exam-weeks', { body: d }); adminItems();
+  });
+  main.querySelectorAll('[data-delexamweek]').forEach(b => b.onclick = async () => {
+    await api('/api/admin/exam-weeks/' + b.dataset.delexamweek, { method: 'DELETE' }); adminItems();
   });
   main.querySelector('#addrule').onclick = () => main.querySelector('#rules').insertAdjacentHTML('beforeend', ruleRow({ min: '', points: '' }));
   main.querySelector('#saverules').onclick = async () => {
